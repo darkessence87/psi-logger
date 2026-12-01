@@ -21,6 +21,7 @@ psi_config_target(${target_lib})
 
 set(TEST_SRC
     tests/LoggerProxyTests.cpp
+    tests/LoggerSingletonTests.cpp
 )
 psi_make_tests("Logger" "${TEST_SRC}" "psi-logger")
 

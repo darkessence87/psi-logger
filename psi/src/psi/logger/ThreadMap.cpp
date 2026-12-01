@@ -1,83 +1,49 @@
-
 #include "psi/logger/ThreadMap.h"
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif
-
-#include <algorithm>
+#include <atomic>
+#include <charconv>
+#include <cstdint>
 #include <cstring>
-#include <iomanip>
-#include <sstream>
-#include <string.h>
-#include <thread>
 
 namespace psi::logger {
 
-ThreadMap::ThreadName::ThreadName()
-    : data()
-{
-}
+namespace {
 
-void ThreadMap::ThreadName::setData(const char in[MAX_THREAD_NAME_LEN])
+std::atomic<uint32_t> g_lastThreadId {0};
+
+/// @brief Trivially destructible storage, so the thread_local needs no destructor.
+struct ThreadName {
+    char data[16];
+    uint8_t len;
+};
+
+void makeThreadName(ThreadName &name)
 {
+    const uint32_t id = ++g_lastThreadId;
+
+    char digits[10];
 #pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
-    std::memcpy(data, in, MAX_THREAD_NAME_LEN);
+    const auto [end, ec] = std::to_chars(digits, digits + sizeof(digits), id);
+    const auto len = static_cast<size_t>(end - digits);
+    const size_t pad = len < ThreadMap::NAME_WIDTH ? ThreadMap::NAME_WIDTH - len : 0;
+
+    std::memset(name.data, '0', pad);
+    std::memcpy(name.data + pad, digits, len);
 #pragma clang diagnostic pop
+    name.len = static_cast<uint8_t>(pad + len);
 }
 
-std::string ThreadMap::ThreadName::getData() const
-{
-    return data;
-}
+} // namespace
 
-ThreadMap::ThreadMap()
-    : m_threadLastMappedId(0)
+std::string_view ThreadMap::currentThreadName() const
 {
-}
-
-std::string ThreadMap::currentThreadName()
-{
-#ifdef _WIN32
-    const uint16_t threadId = static_cast<uint16_t>(GetCurrentThreadId());
-#else
-    const uint16_t threadId = static_cast<uint16_t>(pthread_self());
-#endif
-
-    const auto firstIndex = m_threadLastMappedId ? m_data.size() - m_threadLastMappedId : m_data.size() - 1;
-    const uint16_t firstThreadId = m_data.at(firstIndex).first;
-    const uint16_t lastThreadId = m_data.back().first;
-    if (m_threadLastMappedId == 0 || threadId < firstThreadId || threadId > lastThreadId) {
-        return insertThread(threadId);
+    thread_local ThreadName t_name {};
+    if (t_name.len == 0) {
+        makeThreadName(t_name);
     }
-
-    for (auto index = firstIndex; index < m_data.size(); ++index) {
-        const auto &indexData = m_data.at(index);
-        if (indexData.first == threadId) {
-            return indexData.second.getData();
-        }
-    }
-
-    return insertThread(threadId);
-}
-
-std::string ThreadMap::insertThread(uint16_t threadId)
-{
-    const int64_t len = ThreadName::MAX_THREAD_NAME_LEN - 1;
-    std::stringstream ss;
-    ss << std::setfill('0') << std::setw(len) << ++m_threadLastMappedId;
-
-    const auto threadName = ss.str();
-
-    m_data[m_threadLastMappedId].first = threadId;
-    m_data[m_threadLastMappedId].second.setData(threadName.c_str());
-
-    std::sort(m_data.begin(), m_data.end(), [](const ThreadInfo &t1, const ThreadInfo &t2) {
-        return t1.first < t2.first;
-    });
-
-    return threadName;
+    return {t_name.data, t_name.len};
 }
 
 } // namespace psi::logger

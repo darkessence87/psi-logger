@@ -69,17 +69,19 @@ public:
      * @brief Prepare and return the output stream for a structured log entry.
      *
      * Writes the standard header fields (timestamp, level, file, function,
-     * line, address) into the internal stream and returns a reference to it
-     * so the caller can stream the message body.
+     * line, address) into the calling thread's own stream and returns a
+     * reference to it so the caller can stream the message body.  No lock is
+     * held between `logStream()` and `flush()`; both must be called on the
+     * same thread.
      *
      * @param level     Severity of the message.
      * @param file      Source file name (basename only).
      * @param function  Name of the enclosing function.
      * @param line      Source line number.
      * @param address   `this` pointer cast to `size_t`, or 0 for static context.
-     * @return Reference to the internal `std::ostringstream`.
+     * @return Reference to the calling thread's `std::ostringstream`.
      */
-    virtual std::ostringstream &logStream(LogLevel, const char *, const char *, int, size_t) = 0;
+    virtual std::ostringstream &logStream(LogLevel level, const char *file, const char *function, int line, size_t address) = 0;
 
     /**
      * @brief Return the stream for a short (header-less) log entry.
@@ -89,16 +91,19 @@ public:
     virtual std::ostringstream &logStreamShort() = 0;
 
     /**
-     * @brief Flush the pending log entry to the transport.
+     * @brief Hand the pending log entry over to the writer.
+     *
+     * Returns immediately, except for `LVL_ERROR` entries, which return only
+     * after the entry has been written.
      * @param isShort Pass @c true when flushing a short (header-less) entry.
      */
-    virtual void flush(bool /*isShort*/ = false) = 0;
+    virtual void flush(bool isShort = false) = 0;
 
     /**
      * @brief Set the minimum severity level; messages below this level are discarded.
      * @param level The new minimum log level.
      */
-    virtual void setLogLevel(LogLevel) = 0;
+    virtual void setLogLevel(LogLevel level) = 0;
 };
 
 /**
@@ -111,7 +116,7 @@ public:
  * @param ctx  Short context tag shown in every log record (e.g. `"HTTP"`).
  * @return     Reference to the singleton for @p ctx.
  */
-ILoggerSingleton &getLoggerInstance(const char *);
+ILoggerSingleton &getLoggerInstance(const char *ctx);
 
 } // namespace psi::logger
 
