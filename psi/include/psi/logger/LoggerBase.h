@@ -46,7 +46,7 @@ enum class LogLevel : uint8_t
 const char *asString(LogLevel) noexcept;
 
 /**
- * @brief Abstract interface for the per-context logger singleton.
+ * @brief Abstract interface for the process-wide logger singleton.
  *
  * `LoggerSingleton` implements this interface.  User code obtains a reference
  * via `getLoggerInstance()` and interacts with it exclusively through the
@@ -107,25 +107,29 @@ public:
 };
 
 /**
- * @brief Obtain (or create) the `ILoggerSingleton` for context label @p ctx.
+ * @brief Obtain (or create) the process-wide `ILoggerSingleton`.
  *
- * On the first call with a given @p ctx string a new `LoggerSingleton` is
- * constructed and stored as a process-wide singleton for that context.
- * Subsequent calls with the same label return the existing instance.
+ * There is one logger per process.  The first call creates it, and its @p ctx
+ * becomes the application name the process registers under with the logger
+ * server.  Every later call returns that same logger; its @p ctx is ignored.
  *
- * @param ctx  Short context tag shown in every log record (e.g. `"HTTP"`).
- * @return     Reference to the singleton for @p ctx.
+ * To name the application, call this once at startup, before any logging
+ * macro runs (the macros pass `LOG_CTX`).
+ *
+ * @param ctx  Application name for the logger server (e.g. `"HTTP"`); used on the first call only.
+ * @return     Reference to the process-wide logger.
  */
 ILoggerSingleton &getLoggerInstance(const char *ctx);
 
 } // namespace psi::logger
 
 /**
- * @brief Override the context label used by the logging macros.
+ * @brief Context label the logging macros pass to `getLoggerInstance()`.
  *
- * Define this macro **before** including `Logger.h` / `LoggerBase.h` to tag
- * all log records from the current translation unit with a custom label.
- * Defaults to `"LOGG"` if not defined.
+ * Defaults to `"LOGG"`.  It only matters if a logging macro is the first call
+ * that creates the process-wide logger: then it becomes the application name.
+ * It does not tag individual records; to name the application explicitly,
+ * call `getLoggerInstance(appName)` at startup.
  */
 #ifndef LOG_CTX
 #define LOG_CTX "LOGG"

@@ -71,6 +71,12 @@ public:
     /// @copydoc ILoggerSingleton::setLogLevel
     void setLogLevel(LogLevel level) override;
 
+    /// @brief The application name this logger registers under with the logger server.
+    const std::string &context() const
+    {
+        return m_ctx;
+    }
+
     /**
      * @brief Write all pending records and stop the writer thread.
      *

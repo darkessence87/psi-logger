@@ -361,6 +361,9 @@ ILoggerSingleton &getLoggerInstance(const char *ctx)
         std::atexit([]() { g_mainLogger->shutdown(); });
         return logger;
     }();
+
+    // One logger per process: a later ctx is ignored. That is the normal case (the application
+    // names the logger at startup, then every logging macro passes LOG_CTX), so no warning.
     return *mainLogger;
 }
 

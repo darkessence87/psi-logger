@@ -246,3 +246,15 @@ TEST(LoggerSingletonTests, concurrent_records_are_complete_and_ordered)
     EXPECT_TRUE(perThreadInOrder);
     EXPECT_EQ(lastIndexPerThread.size(), size_t(THREADS));
 }
+
+// One logger per process: every ctx gets the same instance, and the name given by the first call stays.
+TEST(LoggerSingletonTests, getLoggerInstance_is_one_per_process)
+{
+    auto &first = psi::logger::getLoggerInstance("ProcessCtxA");
+    auto &second = psi::logger::getLoggerInstance("ProcessCtxB");
+    EXPECT_EQ(&first, &second);
+
+    const auto &name = dynamic_cast<LoggerSingleton &>(first).context();
+    EXPECT_FALSE(name.empty());
+    EXPECT_EQ(dynamic_cast<LoggerSingleton &>(psi::logger::getLoggerInstance("ProcessCtxC")).context(), name);
+}
