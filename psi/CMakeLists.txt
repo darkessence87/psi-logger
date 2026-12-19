@@ -27,3 +27,5 @@ psi_make_tests("Logger" "${TEST_SRC}" "psi-logger")
 
 set(EXAMPLE_SRC_1.0 examples/1_Simple_Logger/EntryPoint.cpp)
 psi_make_examples("1_Simple_Logger" "${EXAMPLE_SRC_1.0}" "psi-logger")
+set(EXAMPLE_SRC_2.0 examples/2_Benchmark/EntryPoint.cpp)
+psi_make_examples("2_Logger_Benchmark" "${EXAMPLE_SRC_2.0}" "psi-logger")

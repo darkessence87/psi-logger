@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <iomanip>
 #include <iostream>
@@ -20,6 +21,7 @@ namespace psi::logger {
 
 const char LoggerSingleton::RECORD_SEPARATOR = ','; // '\036';
 const size_t LoggerSingleton::MAX_MSG_QUEUE_SZ = 1000;
+const size_t LoggerSingleton::MAX_PENDING_BYTES = 16u * 1024u * 1024u;
 
 const char *asString(LogLevel lvl) noexcept
 {
@@ -48,6 +50,8 @@ struct ThreadLogState {
     std::ostringstream stream;
     const std::ios_base::fmtflags defaultFlags = stream.flags();
     LogLevel level = LogLevel::LVL_INFO;
+    /// @brief The stream has a buffer: the next record starts by going back to its beginning.
+    bool used = false;
 
     /// @brief "YYYY-MM-DDTHH:MM:SS" of the last formatted second (gmtime/strftime once per second).
     int64_t cachedSecond = -1;
@@ -66,20 +70,42 @@ ThreadLogState &threadState()
     return t_state;
 }
 
-/// @brief Empty the thread's stream and restore default formatting.
+/// @brief A thread keeps the buffer of its stream from record to record, up to this size.
+constexpr size_t KEPT_STREAM_BYTES = 64u * 1024u;
+
+/// @brief Start a new record in the thread's stream and restore default formatting.
+/// The buffer is kept: the record is written over the previous one, nothing is allocated.
 std::ostringstream &prepareStream(ThreadLogState &st)
 {
     auto &os = st.stream;
     os.clear();
-    if (!os.view().empty()) {
-        // Left over from a record that was never flushed (e.g. an exception while streaming it).
-        os.str(std::string {});
+    if (st.used) {
+        os.seekp(0);
+        if (os.fail()) {
+            os.clear();
+            os.str(std::string {});
+        }
     }
+    st.used = true;
     os.flags(st.defaultFlags);
     os.precision(6);
     os.width(0);
     os.fill(' ');
     return os;
+}
+
+/// @brief The record written since prepareStream(): the stream's buffer up to the write position
+/// (what lies after it is left over from a longer record before).
+std::string_view writtenRecord(std::ostringstream &os)
+{
+    os.clear(); // a failed stream gives no position
+    const std::string_view all = os.view();
+    const auto pos = static_cast<std::streamoff>(os.tellp());
+    if (pos < 0) {
+        return all;
+    }
+    const auto len = static_cast<size_t>(pos);
+    return all.substr(0, len < all.size() ? len : all.size());
 }
 
 /// @brief Historical formatting of the message body: floating point as fixed with 3 decimals.
@@ -114,22 +140,6 @@ void writeTimestamp(std::ostringstream &os, ThreadLogState &st)
                             'Z'};
     os.write(st.secondText, static_cast<std::streamsize>(st.secondTextLen));
     os.write(msText, sizeof(msText));
-}
-
-/// @brief Write "0x" + lowercase hex with leading zero bytes stripped (same as tools::to_hex_string).
-void writeAddress(std::ostringstream &os, size_t address)
-{
-    char hex[2 * sizeof(size_t)];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
-    const auto [end, ec] = std::to_chars(hex, hex + sizeof(hex), address, 16);
-#pragma clang diagnostic pop
-    const auto len = static_cast<std::streamsize>(end - hex);
-    os << "0x";
-    if (len % 2) {
-        os << '0';
-    }
-    os.write(hex, len);
 }
 
 std::string currentProcessId()
@@ -194,15 +204,54 @@ std::ostringstream &LoggerSingleton::logStream(LogLevel level, const char *fileN
     auto &os = prepareStream(st);
 
     // The sequence id (first field) is prepended by the writer, in queue order.
+    // The fields of a known size are put together here and given to the stream at once:
+    // every operator<< costs a sentry and a virtual call.
+    char head[96];
+    size_t n = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
+#pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    const auto put = [&head, &n](const char *data, size_t len) {
+        std::memcpy(head + n, data, len);
+        n += len;
+    };
+
     writeTimestamp(os, st);
-    os << RECORD_SEPARATOR << asString(level) << RECORD_SEPARATOR << m_processId << RECORD_SEPARATOR
-       << m_threadMap.currentThreadName() << RECORD_SEPARATOR;
+
+    head[n++] = RECORD_SEPARATOR;
+    put(asString(level), 5);
+    head[n++] = RECORD_SEPARATOR;
+    put(m_processId.data(), m_processId.size() < 16 ? m_processId.size() : 16);
+    head[n++] = RECORD_SEPARATOR;
+    const auto threadName = m_threadMap.currentThreadName();
+    put(threadName.data(), threadName.size());
+    head[n++] = RECORD_SEPARATOR;
     if (thisAddress) {
-        writeAddress(os, thisAddress);
+        // "0x" + lowercase hex with leading zero bytes stripped (same as tools::to_hex_string)
+        char hex[2 * sizeof(size_t)];
+        const auto [end, ec] = std::to_chars(hex, hex + sizeof(hex), thisAddress, 16);
+        const auto len = static_cast<size_t>(end - hex);
+        put("0x", 2);
+        if (len % 2) {
+            head[n++] = '0';
+        }
+        put(hex, len);
     } else {
-        os << " static";
+        put(" static", 7);
     }
-    os << RECORD_SEPARATOR << fileName << ':' << line << RECORD_SEPARATOR << fnName << RECORD_SEPARATOR;
+    head[n++] = RECORD_SEPARATOR;
+    os.write(head, static_cast<std::streamsize>(n));
+
+    os.write(fileName, static_cast<std::streamsize>(std::strlen(fileName)));
+    n = 0;
+    head[n++] = ':';
+    const auto [lineEnd, lineEc] = std::to_chars(head + n, head + sizeof(head) - 1, line);
+    n = static_cast<size_t>(lineEnd - head);
+    head[n++] = RECORD_SEPARATOR;
+    os.write(head, static_cast<std::streamsize>(n));
+    os.write(fnName, static_cast<std::streamsize>(std::strlen(fnName)));
+    os.put(RECORD_SEPARATOR);
+#pragma clang diagnostic pop
 
     applyBodyFormat(os);
     return os;
@@ -221,108 +270,169 @@ void LoggerSingleton::flush(bool isShort)
 {
     auto &st = threadState();
     if (!isShort) {
-        st.stream << RECORD_SEPARATOR << '\n';
+        const char tail[2] = {RECORD_SEPARATOR, '\n'};
+        st.stream.clear();
+        st.stream.write(tail, sizeof(tail));
     }
 
-    // Moves the buffer out (no copy) and leaves the stream empty.
-    std::string text = std::move(st.stream).str();
-    enqueue(std::move(text), isShort, !isShort && st.level >= LogLevel::LVL_ERROR);
+    const std::string_view record = writtenRecord(st.stream);
+    enqueue(record.data(), record.size(), isShort, !isShort && st.level >= LogLevel::LVL_ERROR);
+
+    if (record.size() > KEPT_STREAM_BYTES) {
+        // one huge record must not keep its memory for the rest of the thread's life
+        st.stream.str(std::string {});
+        st.used = false;
+    }
 }
 
-void LoggerSingleton::enqueue(std::string &&text, bool isShort, bool waitWritten)
+void LoggerSingleton::enqueue(const char *text, size_t len, bool isShort, bool waitWritten)
 {
     std::unique_lock<std::mutex> lock(m_queueMtx);
+
+    // The output is slower than the callers: wait for the writer instead of growing without a limit.
+    // (Never on the writer thread itself: it is the one that makes room.)
+    if (!t_isWriterThread) {
+        while (!m_isStopped && m_pending.text.size() > MAX_PENDING_BYTES) {
+            ++m_spaceWaiters;
+            m_spaceCv.wait(lock);
+            --m_spaceWaiters;
+        }
+    }
+
     const uint64_t id = isShort ? 0 : ++m_timestampId;
 
     if (m_isStopped) {
         // No writer thread any more (shutdown or process exit): write synchronously.
         lock.unlock();
-        std::vector<Record> single;
-        single.push_back(Record {id, std::move(text)});
+        Batch single;
+        single.text.assign(text, len);
+        single.entries.push_back(Entry {id, 0, len});
         std::string out;
         writeBatch(single, out);
         return;
     }
 
-    m_pending.push_back(Record {id, std::move(text)});
+    m_pending.entries.push_back(Entry {id, m_pending.text.size(), len});
+    m_pending.text.append(text, len);
     const uint64_t seq = ++m_enqueuedCount;
-    m_queueCv.notify_one();
+
+    // Only the record that finds the writer asleep wakes it; the ones behind it do not pay for that.
+    const bool wake = m_writerWaiting;
+    m_writerWaiting = false;
 
     if (!waitWritten || t_isWriterThread) {
+        lock.unlock();
+        if (wake) {
+            m_queueCv.notify_one();
+        }
         return;
     }
 
+    if (wake) {
+        m_queueCv.notify_one();
+    }
+    ++m_writtenWaiters;
     m_writtenCv.wait(lock, [this, seq]() { return m_writtenCount >= seq || m_isStopped; });
+    --m_writtenWaiters;
 }
 
 void LoggerSingleton::writerLoop()
 {
     t_isWriterThread = true;
 
-    std::vector<Record> batch;
+    Batch batch;
     std::string out;
     while (true) {
         uint64_t taken = 0;
+        bool wakeSpaceWaiters = false;
         {
             std::unique_lock<std::mutex> lock(m_queueMtx);
-            m_queueCv.wait(lock, [this]() { return !m_pending.empty() || m_isStopping; });
-            if (m_pending.empty()) {
+            while (m_pending.entries.empty() && !m_isStopping) {
+                m_writerWaiting = true;
+                m_queueCv.wait(lock);
+            }
+            m_writerWaiting = false;
+            if (m_pending.entries.empty()) {
                 // Stopping and fully drained. Set under the lock so no record can slip in unwritten.
                 m_isStopped = true;
                 break;
             }
-            batch.swap(m_pending);
+            // The whole block is taken at once; the emptied one of the last round goes back, with its memory.
+            batch.text.swap(m_pending.text);
+            batch.entries.swap(m_pending.entries);
             taken = m_enqueuedCount;
+            wakeSpaceWaiters = m_spaceWaiters != 0;
+        }
+        if (wakeSpaceWaiters) {
+            m_spaceCv.notify_all();
         }
 
         writeBatch(batch, out);
+        batch.text.clear();
+        batch.entries.clear();
 
+        bool wakeWrittenWaiters = false;
         {
             std::lock_guard<std::mutex> lock(m_queueMtx);
             m_writtenCount = taken;
+            wakeWrittenWaiters = m_writtenWaiters != 0;
         }
-        m_writtenCv.notify_all();
+        if (wakeWrittenWaiters) {
+            m_writtenCv.notify_all();
+        }
     }
 
     m_writtenCv.notify_all();
+    m_spaceCv.notify_all();
 }
 
-void LoggerSingleton::writeBatch(std::vector<Record> &batch, std::string &out)
+void LoggerSingleton::writeBatch(Batch &batch, std::string &out)
 {
     std::lock_guard<std::mutex> lock(m_outputMtx);
 
+    // The text to print: every record with its sequence id in front. The entries are turned to
+    // point into it, for the server.
     out.clear();
-    for (auto &record : batch) {
-        if (record.id) {
+    out.reserve(batch.text.size() + batch.entries.size() * 12u);
+    for (auto &entry : batch.entries) {
+        const size_t start = out.size();
+        if (entry.id) {
             char prefix[24];
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
-            auto [end, ec] = std::to_chars(prefix, prefix + sizeof(prefix) - 1, record.id);
+            auto [end, ec] = std::to_chars(prefix, prefix + sizeof(prefix) - 1, entry.id);
             *end++ = RECORD_SEPARATOR;
 #pragma clang diagnostic pop
-            record.text.insert(0, prefix, static_cast<size_t>(end - prefix));
+            out.append(prefix, static_cast<size_t>(end - prefix));
         }
-        out += record.text;
+        out.append(batch.text, entry.offset, entry.len);
+        entry.offset = start;
+        entry.len = out.size() - start;
     }
 
     std::cout.write(out.data(), static_cast<std::streamsize>(out.size()));
     std::cout.flush();
 
-    for (auto &record : batch) {
-        sendToServer(std::move(record.text));
-    }
-    batch.clear();
+    sendToServer(out, batch.entries);
 }
 
-void LoggerSingleton::sendToServer(std::string &&str)
+void LoggerSingleton::sendToServer(const std::string &out, const std::vector<Entry> &records)
 {
     const uint16_t clientId = m_clientId;
     if (!clientId || !m_loggerProxy) {
-        if (m_msgQueue.size() > MAX_MSG_QUEUE_SZ) {
-            m_msgQueue.pop();
+        // No server: the last MAX_MSG_QUEUE_SZ + 1 records are kept for it. Older ones of this
+        // batch would be pushed out again at once, so they are not even copied.
+        const size_t keep = MAX_MSG_QUEUE_SZ + 1u;
+        const size_t first = records.size() > keep ? records.size() - keep : 0;
+        if (first) {
+            std::queue<std::string>().swap(m_msgQueue);
         }
-
-        m_msgQueue.emplace(std::move(str));
+        for (size_t i = first; i < records.size(); ++i) {
+            if (m_msgQueue.size() > MAX_MSG_QUEUE_SZ) {
+                m_msgQueue.pop();
+            }
+            m_msgQueue.emplace(out, records[i].offset, records[i].len);
+        }
         return;
     }
 
@@ -331,7 +441,9 @@ void LoggerSingleton::sendToServer(std::string &&str)
         m_msgQueue.pop();
     }
 
-    m_loggerProxy->log(clientId, std::move(str));
+    for (const auto &record : records) {
+        m_loggerProxy->log(clientId, std::string(out, record.offset, record.len));
+    }
 }
 
 void LoggerSingleton::shutdown()

@@ -258,3 +258,141 @@ TEST(LoggerSingletonTests, getLoggerInstance_is_one_per_process)
     EXPECT_FALSE(name.empty());
     EXPECT_EQ(dynamic_cast<LoggerSingleton &>(psi::logger::getLoggerInstance("ProcessCtxC")).context(), name);
 }
+
+// The thread's stream keeps its buffer from record to record: nothing of a longer record may show
+// in a shorter one after it, whatever the sizes.
+TEST(LoggerSingletonTests, a_short_record_after_a_long_one_has_nothing_left_of_it)
+{
+    LoggerSingleton logger("ReuseCtx");
+    const std::vector<size_t> sizes = {300, 5, 0, 70'000, 1, 200'000, 12, 64 * 1024, 3, 1000, 2};
+    std::string text;
+    {
+        CoutCapture capture;
+        for (size_t i = 0; i < sizes.size(); ++i) {
+            logRecord(logger, LogLevel::LVL_INFO, std::string(sizes[i], char('a' + i)));
+        }
+        logger.logStreamShort() << "short";
+        logger.flush(true);
+        logger.logStreamShort() << "s\n";
+        logger.flush(true);
+        logger.shutdown();
+        text = capture.text();
+    }
+
+    const auto lines = splitLines(text);
+    EXPECT_EQ(lines.size(), sizes.size() + 1);
+    for (size_t i = 0; i < sizes.size() && i < lines.size(); ++i) {
+        const auto fields = splitFields(lines[i]);
+        // an empty message is one more separator: "fn,," gives an empty field
+        EXPECT_EQ(fields.size(), size_t(9));
+        if (fields.size() == 9) {
+            EXPECT_EQ(fields[0], std::to_string(i + 1));
+            EXPECT_EQ(fields[7], std::string("fn"));
+            EXPECT_TRUE(fields[8] == std::string(sizes[i], char('a' + i)));
+        }
+        EXPECT_TRUE(lines[i].back() == LoggerSingleton::RECORD_SEPARATOR);
+    }
+    if (!lines.empty()) {
+        EXPECT_EQ(lines.back(), std::string("shorts"));
+    }
+}
+
+// A record that was started and never flushed (an exception while its message was built) is
+// dropped by the next one.
+TEST(LoggerSingletonTests, a_record_never_flushed_does_not_show_in_the_next_one)
+{
+    LoggerSingleton logger("AbandonCtx");
+    std::string text;
+    {
+        CoutCapture capture;
+        logger.logStream(LogLevel::LVL_INFO, "File.cpp", "fn", 1, 0) << std::string(500, 'Q');
+        logRecord(logger, LogLevel::LVL_INFO, "next");
+        // a stream left in a failed state is usable again
+        logger.logStream(LogLevel::LVL_INFO, "File.cpp", "fn", 1, 0).setstate(std::ios::failbit);
+        logger.flush();
+        logRecord(logger, LogLevel::LVL_INFO, "after failure");
+        logger.shutdown();
+        text = capture.text();
+    }
+
+    EXPECT_TRUE(text.find('Q') == std::string::npos);
+    const auto lines = splitLines(text);
+    EXPECT_EQ(lines.size(), size_t(3));
+    if (lines.size() == 3) {
+        const auto first = splitFields(lines[0]);
+        EXPECT_EQ(first.size(), size_t(9));
+        if (first.size() == 9) {
+            EXPECT_EQ(first[8], std::string("next"));
+        }
+        const auto last = splitFields(lines[2]);
+        EXPECT_EQ(last.size(), size_t(9));
+        if (last.size() == 9) {
+            EXPECT_EQ(last[8], std::string("after failure"));
+        }
+    }
+}
+
+// More text than MAX_PENDING_BYTES is logged at once from several threads: the callers wait for the
+// writer instead of the memory growing, and every record arrives, whole and in order.
+TEST(LoggerSingletonTests, more_than_the_pending_limit_is_written_whole_and_in_order)
+{
+    constexpr size_t THREADS = 4;
+    constexpr size_t RECORD = 8 * 1024;
+    const size_t perThread = LoggerSingleton::MAX_PENDING_BYTES * 3 / (THREADS * RECORD);
+
+    LoggerSingleton logger("LimitCtx");
+    std::string text;
+    {
+        CoutCapture capture;
+        std::vector<std::thread> threads;
+        for (size_t t = 0; t < THREADS; ++t) {
+            threads.emplace_back([&logger, t, perThread]() {
+                const std::string filler(RECORD, char('A' + t));
+                for (size_t i = 0; i < perThread; ++i) {
+                    logRecord(logger, LogLevel::LVL_INFO, filler + std::to_string(i));
+                }
+            });
+        }
+        for (auto &th : threads) {
+            th.join();
+        }
+        logger.shutdown();
+        text = capture.text();
+    }
+
+    EXPECT_TRUE(text.size() > LoggerSingleton::MAX_PENDING_BYTES * 3);
+
+    size_t count = 0;
+    bool whole = true;
+    std::vector<size_t> next(THREADS, 0);
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t end = text.find('\n', pos);
+        if (end == std::string::npos) {
+            whole = false;
+            break;
+        }
+        ++count;
+        // "<id>,...,fn,<RECORD letters><index>,"
+        const size_t body = text.find(",fn,", pos);
+        if (body == std::string::npos || body > end || text.compare(pos, std::to_string(count).size() + 1, std::to_string(count) + ",") != 0) {
+            whole = false;
+            break;
+        }
+        const size_t fillerStart = body + 4;
+        const char letter = text[fillerStart];
+        const size_t thread = size_t(letter - 'A');
+        if (thread >= THREADS || text.find_first_not_of(letter, fillerStart) != fillerStart + RECORD) {
+            whole = false;
+            break;
+        }
+        const size_t index = std::stoull(text.substr(fillerStart + RECORD, end - 1 - (fillerStart + RECORD)));
+        if (index != next[thread]++) {
+            whole = false;
+            break;
+        }
+        pos = end + 1;
+    }
+    EXPECT_TRUE(whole);
+    EXPECT_EQ(count, THREADS * perThread);
+}

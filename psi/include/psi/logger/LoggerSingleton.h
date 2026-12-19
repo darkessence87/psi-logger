@@ -25,10 +25,16 @@ class LoggerProxy;
  * level, process, thread, address, file:line, function).
  *
  * Formatting happens on the calling thread in a thread-local stream, so
- * concurrent callers never block each other.  Finished records are pushed to
- * an in-memory queue under a short lock; a dedicated writer thread drains the
- * queue in batches, prints them to stdout and delivers them via `LoggerProxy`
- * to the logger IPC server.
+ * concurrent callers never block each other.  A finished record is copied to
+ * the end of one shared block of text under a short lock (no memory is
+ * allocated per record); a dedicated writer thread takes the whole block,
+ * prints it to stdout and delivers the records via `LoggerProxy` to the logger
+ * IPC server.
+ *
+ * If the callers log faster than the output takes it, at most
+ * `MAX_PENDING_BYTES` of records wait in memory: a caller that finds more
+ * waits until the writer has taken them, so memory stays bounded and no record
+ * is dropped.
  *
  * `LVL_ERROR` records are written synchronously: the caller waits until the
  * writer has printed them, so a crash report is not lost if the process dies
@@ -46,6 +52,9 @@ public:
 
     /// @brief Maximum number of messages to buffer when the server is unavailable.
     static const size_t MAX_MSG_QUEUE_SZ;
+
+    /// @brief Text of records that may wait for the writer thread before callers have to wait.
+    static const size_t MAX_PENDING_BYTES;
 
     /**
      * @brief Construct, connect to the logger IPC service and start the writer thread.
@@ -87,19 +96,26 @@ public:
     void shutdown();
 
 private:
-    /// @brief A finished record waiting for the writer thread.
-    struct Record {
-        uint64_t id = 0;  ///< Sequence id; 0 for short (header-less) records.
-        std::string text; ///< Record without the leading sequence id.
+    /// @brief Where a record is in the text of its batch.
+    struct Entry {
+        uint64_t id = 0;   ///< Sequence id; 0 for short (header-less) records.
+        size_t offset = 0; ///< First byte of the record.
+        size_t len = 0;    ///< Its length.
+    };
+
+    /// @brief Records waiting for the writer thread, one after another in one block of text.
+    struct Batch {
+        std::string text;
+        std::vector<Entry> entries;
     };
 
     /// @brief React to logger-service availability changes (connect/disconnect).
     void onLoggerServiceStatusUpdate(bool);
 
-    void enqueue(std::string &&text, bool isShort, bool waitWritten);
+    void enqueue(const char *text, size_t len, bool isShort, bool waitWritten);
     void writerLoop();
-    void writeBatch(std::vector<Record> &batch, std::string &out);
-    void sendToServer(std::string &&);
+    void writeBatch(Batch &batch, std::string &out);
+    void sendToServer(const std::string &out, const std::vector<Entry> &records);
 
 private:
     ThreadMap m_threadMap;
@@ -115,7 +131,13 @@ private:
     std::mutex m_queueMtx;
     std::condition_variable m_queueCv;
     std::condition_variable m_writtenCv;
-    std::vector<Record> m_pending;
+    /// @brief Callers waiting because more than MAX_PENDING_BYTES are pending.
+    std::condition_variable m_spaceCv;
+    Batch m_pending;
+    /// @brief The writer thread sleeps and has not been woken yet: the next record wakes it.
+    bool m_writerWaiting = false;
+    size_t m_spaceWaiters = 0;
+    size_t m_writtenWaiters = 0;
     uint64_t m_timestampId = 0;
     uint64_t m_enqueuedCount = 0;
     uint64_t m_writtenCount = 0;
