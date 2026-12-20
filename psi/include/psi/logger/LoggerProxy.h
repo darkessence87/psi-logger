@@ -1,7 +1,7 @@
 
 #pragma once
 
-#include "generated_LoggerClient.h"
+#include "LoggerClient.h"
 
 namespace psi::logger {
 

@@ -28,5 +28,11 @@ LOG_WARN_STATIC(x)    LOG_ERROR_STATIC(x)
 
 The `x` argument is streamed into a `std::ostringstream`, so any `operator<<`-capable value is accepted.
 
+### IPC interface
+
+The service is described in `psi/src/psi/logger/Logger.psi`. The headers `ILogger.h`, `LoggerClient.h` and `LoggerServer.h` in `psi/include/psi/logger` are written from it by `psi-ipc-generator` and are kept in the repository, so the generator is not needed to build the logger; they are not edited by hand.
+
+`LoggerServer` has no methods of its own: a server derives from it and writes `registerClient` and `log`.
+
 # Usage examples
 * [1 Simple Logger](https://github.com/darkessence87/psi-logger/tree/master/psi/examples/1_Simple_Logger)

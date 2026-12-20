@@ -3,7 +3,7 @@
 #include "psi/test/psi_mock.h"
 
 #include "psi/logger/LoggerProxy.h"
-#include "psi/logger/generated_LoggerClient.h"
+#include "psi/logger/LoggerClient.h"
 #include "psi/logger/LoggerSingleton.h"
 
 using namespace psi::test;

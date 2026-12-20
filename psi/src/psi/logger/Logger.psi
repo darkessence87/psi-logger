@@ -1,0 +1,9 @@
+namespace psi::logger;
+
+service Logger "LoggerService"
+{
+    callback OnClientRegistered(uint16 clientId);
+
+    method 1: void registerClient(string name, OnClientRegistered done);
+    method 2: void log(uint16 clientId, string text);
+}
