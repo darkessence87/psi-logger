@@ -58,9 +58,10 @@ public:
 
     /**
      * @brief Construct, connect to the logger IPC service and start the writer thread.
-     * @param ctx  Short context label (e.g. `"HTTP"`) included in every record.
+     * @param ctx  Short context label (e.g. `"HTTP"`): the name the program has for the logger server.
+     * @param service  The name of the logger service, if the server runs under another one.
      */
-    LoggerSingleton(const char *ctx);
+    explicit LoggerSingleton(const char *ctx, const std::string &service = {});
 
     /// @brief Write all pending records, stop the writer thread and disconnect.
     ~LoggerSingleton() override;
@@ -94,6 +95,12 @@ public:
      * process-wide instance, at process exit.
      */
     void shutdown();
+
+    /// @brief The number the logger server gave this program, 0 while it is not registered with one.
+    uint16_t serverClientId() const
+    {
+        return m_clientId;
+    }
 
 private:
     /// @brief Where a record is in the text of its batch.
@@ -148,6 +155,8 @@ private:
     std::mutex m_outputMtx;
     /// @brief Messages waiting for the server; accessed only under m_outputMtx.
     std::queue<std::string> m_msgQueue;
+    /// @brief Told when the server has answered the registration.
+    std::condition_variable m_registeredCv;
 
     std::thread m_writerThread;
 };

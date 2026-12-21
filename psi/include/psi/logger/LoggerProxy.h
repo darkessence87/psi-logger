@@ -18,8 +18,9 @@ namespace psi::logger {
 class LoggerProxy : public LoggerClient
 {
 public:
-    /// @brief Construct and connect to the logger IPC service.
-    LoggerProxy();
+    /// @brief Construct the client of the logger IPC service.
+    /// @param service the name of the service, if the server runs under another one than the logger's own
+    explicit LoggerProxy(const std::string &service = {});
 
     /**
      * @brief Send @p msg to the logger server, chunking if necessary.

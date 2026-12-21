@@ -28,6 +28,18 @@ LOG_WARN_STATIC(x)    LOG_ERROR_STATIC(x)
 
 The `x` argument is streamed into a `std::ostringstream`, so any `operator<<`-capable value is accepted.
 
+### Logger server
+
+`psi-logger-server` gathers the records of every program on the machine that logs with psi-logger and writes them into one file:
+```
+psi-logger-server [--file <path>]
+```
+The records are added to the file (`psi.log` in the current directory by default), one line each, the name of the program first:
+```
+PSI_EXAMPLES,1,2026-12-21T09:32:00.592Z,TRACE,14212,0001, static,EntryPoint.cpp:22,main,test,
+```
+The records of one program stay in the order in which it wrote them. A program that starts before the server keeps its last 1000 records and sends them when the server appears; a program that ends waits a moment for the server to take what it has sent. Run one server per machine. The same server is available to a program of its own as the class `psi::logger::LogServer` (`psi/logger/LogServer.h`).
+
 ### IPC interface
 
 The service is described in `psi/src/psi/logger/Logger.psi`. The headers `ILogger.h`, `LoggerClient.h` and `LoggerServer.h` in `psi/include/psi/logger` are written from it by `psi-ipc-generator` and are kept in the repository, so the generator is not needed to build the logger; they are not edited by hand.

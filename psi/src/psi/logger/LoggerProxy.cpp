@@ -3,8 +3,8 @@
 
 namespace psi::logger {
 
-LoggerProxy::LoggerProxy()
-    : LoggerClient(nullptr)
+LoggerProxy::LoggerProxy(const std::string &service)
+    : LoggerClient(nullptr, service.empty() ? std::string(SERVICE_NAME) : service)
 {
 }
 
@@ -31,7 +31,8 @@ void LoggerProxy::log(uint16_t clientId, std::string msg)
             tmp.push_back('\n');
             INVOKE_SERVER_FN(0x02, clientId, tmp);
         } else {
-            INVOKE_SERVER_FN(0x02, clientId, part);
+            // a std::string: a string_view would go over as a pointer and a length
+            INVOKE_SERVER_FN(0x02, clientId, std::string(part));
         }
 
         start += chunkSize;

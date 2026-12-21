@@ -23,6 +23,13 @@ const char LoggerSingleton::RECORD_SEPARATOR = ','; // '\036';
 const size_t LoggerSingleton::MAX_MSG_QUEUE_SZ = 1000;
 const size_t LoggerSingleton::MAX_PENDING_BYTES = 16u * 1024u * 1024u;
 
+namespace {
+/// How long a program that ends waits for the server's answer to its registration.
+constexpr auto REGISTRATION_WAIT = std::chrono::milliseconds(500);
+/// How long a program that ends waits for the server to take the records it has not taken yet.
+constexpr auto UNSENT_WAIT = std::chrono::seconds(3);
+} // namespace
+
 const char *asString(LogLevel lvl) noexcept
 {
     switch (lvl) {
@@ -153,11 +160,11 @@ std::string currentProcessId()
 
 } // namespace
 
-LoggerSingleton::LoggerSingleton(const char *ctx)
+LoggerSingleton::LoggerSingleton(const char *ctx, const std::string &service)
     : m_ctx(ctx)
     , m_processId(currentProcessId())
 {
-    m_loggerProxy = std::make_unique<LoggerProxy>();
+    m_loggerProxy = std::make_unique<LoggerProxy>(service);
     m_loggerProxy->connect();
     m_loggerServiceAvailability = m_loggerProxy->isServerAvailableAttribute().subscribeAndGet(
         [this](auto, bool isAvailable) { onLoggerServiceStatusUpdate(isAvailable); });
@@ -177,7 +184,17 @@ void LoggerSingleton::onLoggerServiceStatusUpdate(bool isAvailable)
     std::cout << "[LoggerServer] isAvailable: " << std::boolalpha << isAvailable << std::endl;
     if (isAvailable) {
         m_loggerProxy->registerClient(m_ctx, [this](uint16_t /*err*/, std::string /*err_msg*/, uint16_t clientId) {
-            m_clientId = clientId;
+            {
+                // The records kept while there was no server go to it now, not with the next record:
+                // there may be none, or the program may end before it.
+                const std::lock_guard<std::mutex> lock(m_outputMtx);
+                m_clientId = clientId;
+                while (clientId && !m_msgQueue.empty()) {
+                    m_loggerProxy->log(clientId, std::move(m_msgQueue.front()));
+                    m_msgQueue.pop();
+                }
+            }
+            m_registeredCv.notify_all();
         });
     } else {
         m_clientId = 0;
@@ -456,6 +473,22 @@ void LoggerSingleton::shutdown()
 
     if (m_writerThread.joinable() && m_writerThread.get_id() != std::this_thread::get_id()) {
         m_writerThread.join();
+
+        // A server is there but has not answered the registration yet (the program ends right
+        // after it started): its answer is waited for, shortly, so that the records reach it.
+        std::unique_lock<std::mutex> lock(m_outputMtx);
+        if (m_loggerProxy && m_loggerProxy->isServerAvailable() && !m_clientId) {
+            m_registeredCv.wait_for(lock, REGISTRATION_WAIT, [this]() { return m_clientId != 0; });
+        }
+        lock.unlock();
+
+        // Records that the server has not made room for yet wait in the client, and a client that
+        // goes away takes them with it: they are given the time to leave.
+        const auto deadline = steady_clock::now() + UNSENT_WAIT;
+        while (m_loggerProxy && m_clientId && m_loggerProxy->isServerAvailable() && m_loggerProxy->callBacklog().waiting
+               && steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(milliseconds(1));
+        }
     }
 }
 
