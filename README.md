@@ -42,6 +42,18 @@ The records of one program stay in the order in which it wrote them. A program t
 
 By default a program prints its records to stdout as well. `getLoggerInstance(name).setConsoleOutput(...)` changes that: `ConsoleOutput::WITHOUT_SERVER` prints only while the program is not registered with a server, `ConsoleOutput::NEVER` prints nothing.
 
+### IPC configurations
+
+The logger is a client of a `psi-shared` IPC service, so the library is built once for every configuration of `psi-shared` (see `psi/shared/ipc_config.h`). A program links the logger of its configuration:
+
+| Definition | psi-shared | psi-logger | Logger service | Server |
+|---|---|---|---|---|
+| none | `psi-shared` | `psi-logger` | `LoggerService` | `psi-logger-server` |
+| `PSI_IPC_CONFIG_32K` | `psi-shared-32k` | `psi-logger-32k` | `LoggerService-32k` | `psi-logger-server-32k` |
+| `PSI_IPC_CONFIG_1M` | `psi-shared-1m` | `psi-logger-1m` | `LoggerService-1m` | `psi-logger-server-1m` |
+
+Programs of different configurations cannot be clients of one service, so each configuration has a logger service and a server of its own. To gather the records of programs of two configurations, run the two servers; give each a file of its own.
+
 ### IPC interface
 
 The service is described in `psi/src/psi/logger/Logger.psi`. The headers `ILogger.h`, `LoggerClient.h` and `LoggerServer.h` in `psi/include/psi/logger` are written from it by `psi-ipc-generator` and are kept in the repository, so the generator is not needed to build the logger; they are not edited by hand.

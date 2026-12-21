@@ -21,8 +21,18 @@ namespace psi::logger {
 class LoggerProxy : public LoggerClient
 {
 public:
+    /**
+     * @brief The name of the logger service for the IPC configuration this library is built for:
+     * "LoggerService" (psi-logger), "LoggerService-32k" (psi-logger-32k), "LoggerService-1m"
+     * (psi-logger-1m).
+     *
+     * Programs of different configurations cannot be clients of one service, so each
+     * configuration has a logger service, and a logger server, of its own.
+     */
+    static std::string defaultService();
+
     /// @brief Construct the client of the logger IPC service.
-    /// @param service the name of the service, if the server runs under another one than the logger's own
+    /// @param service the name of the service, if the server runs under another one than defaultService()
     explicit LoggerProxy(const std::string &service = {});
 
     /**

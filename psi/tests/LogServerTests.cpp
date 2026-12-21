@@ -420,17 +420,22 @@ TEST(LogServerTests, a_logger_sends_what_it_wrote_before_the_server_answered)
 
 TEST(LogServerTests, loggers_that_write_at_the_same_time_keep_their_order)
 {
-    QuietCout quiet;
     Place place;
     LogServer server(place.options());
     ASSERT_TRUE(server.run());
 
     constexpr int COUNT = 3000;
     const std::vector<std::string> names = {"ONE", "TWO", "THREE"};
+    bool arrived = false;
     {
+        QuietCout quiet;
         std::vector<std::unique_ptr<LoggerSingleton>> loggers;
         for (const auto &name : names) {
             loggers.push_back(std::make_unique<LoggerSingleton>(name.c_str(), place.service));
+        }
+        // Registered first: before that a logger keeps only its last 1000 records for the server.
+        for (auto &logger : loggers) {
+            waitFor([&logger]() { return logger->serverClientId() != 0; });
         }
         std::vector<std::thread> threads;
         for (auto &logger : loggers) {
@@ -443,8 +448,9 @@ TEST(LogServerTests, loggers_that_write_at_the_same_time_keep_their_order)
         for (auto &thread : threads) {
             thread.join();
         }
-        ASSERT_TRUE(waitFor([&server]() { return server.stats().records == uint64_t(3 * COUNT); }));
+        arrived = waitFor([&server]() { return server.stats().records == uint64_t(3 * COUNT); });
     }
+    EXPECT_TRUE(arrived) << server.stats().records << " records of " << server.stats().clients << " clients, lost calls: " << server.stats().lostCalls;
 
     server.stop();
     expectAllRecords(place.text(), names, COUNT);
@@ -495,9 +501,9 @@ TEST(LogServerTests, programs_that_log_at_the_same_time_are_all_in_the_file)
     for (size_t i = 0; i < names.size(); ++i) {
         programs.emplace_back([&place, &names, &exitCodes, i]() {
 #ifdef _WIN32
-            const std::string tool = ".\\psi-logger-test-writer.exe";
+            const std::string tool = std::string(".\\") + PSI_LOGGER_TEST_WRITER + ".exe";
 #else
-            const std::string tool = "./psi-logger-test-writer";
+            const std::string tool = std::string("./") + PSI_LOGGER_TEST_WRITER;
 #endif
             const std::string command = tool + " " + place.service + " " + names[i] + " " + std::to_string(COUNT);
             exitCodes[i] = std::system(command.c_str());
@@ -658,4 +664,52 @@ TEST(LogServerTests, a_logger_prints_or_not_as_it_is_told)
     ASSERT_TRUE(waitFor([&server]() { return server.stats().records == 4; }));
     server.stop();
     expectAllRecords(place.text(), {"CONSOLE"}, 4);
+}
+
+TEST(LogServerTests, the_library_is_built_for_the_configuration_of_the_program)
+{
+    // What psi-shared says when a program and a library do not agree goes to std::cerr.
+    struct Kept final : std::streambuf {
+        int_type overflow(int_type c) override
+        {
+            if (!traits_type::eq_int_type(c, traits_type::eof())) {
+                const std::lock_guard<std::mutex> lock(mtx);
+                text.push_back(traits_type::to_char_type(c));
+            }
+            return traits_type::not_eof(c);
+        }
+        std::streamsize xsputn(const char *data, std::streamsize n) override
+        {
+            const std::lock_guard<std::mutex> lock(mtx);
+            text.append(data, static_cast<size_t>(n));
+            return n;
+        }
+        std::mutex mtx;
+        std::string text;
+    };
+    Kept kept;
+    std::streambuf *const old = std::cerr.rdbuf(&kept);
+
+    Place place;
+    bool registered = false;
+    {
+        QuietCout quiet;
+        // the logger's own service, as every program has it, and a server and a logger of the test
+        LoggerProxy own;
+        LogServer server(place.options());
+        registered = server.run();
+        LoggerSingleton logger("CONFIG", place.service);
+        registered = registered && waitFor([&logger]() { return logger.serverClientId() != 0; });
+    }
+    std::cerr.rdbuf(old);
+
+    EXPECT_TRUE(registered);
+    EXPECT_TRUE(kept.text.find("is not usable") == std::string::npos) << kept.text;
+#if defined(PSI_IPC_CONFIG_1M)
+    EXPECT_EQ(LoggerProxy::defaultService(), std::string("LoggerService-1m"));
+#elif defined(PSI_IPC_CONFIG_32K)
+    EXPECT_EQ(LoggerProxy::defaultService(), std::string("LoggerService-32k"));
+#else
+    EXPECT_EQ(LoggerProxy::defaultService(), std::string("LoggerService"));
+#endif
 }

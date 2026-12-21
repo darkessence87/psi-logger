@@ -22,7 +22,10 @@ namespace psi::logger {
  * program had to send in several pieces is put together again before it is written. Where
  * records of a program did not reach the server, the file has a line of the level LOST.
  *
- * One server per machine: with two of them the programs would spread their records over both.
+ * One server per machine and IPC configuration: with two of them the programs would spread
+ * their records over both. Programs built for another configuration of psi-shared
+ * (PSI_IPC_CONFIG_32K, PSI_IPC_CONFIG_1M) have a logger service of their own, served by the
+ * server built for that configuration (psi-logger-server-32k, psi-logger-server-1m).
  */
 class LogServer final
 {
@@ -30,7 +33,7 @@ public:
     struct Options final {
         /// The file the records go to. They are added to what it holds already.
         std::string file = "psi.log";
-        /// The name of the service, if it is to run under another one than the logger's own.
+        /// The name of the service, if it is to run under another one than LoggerProxy::defaultService().
         std::string service;
         /// The records are in the file at most this long after they came.
         std::chrono::milliseconds flushInterval {200};

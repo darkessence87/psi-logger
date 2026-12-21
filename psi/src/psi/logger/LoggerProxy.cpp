@@ -3,10 +3,30 @@
 
 #include "psi/logger/Wire.h"
 
+#include <type_traits>
+
 namespace psi::logger {
 
+std::string LoggerProxy::defaultService()
+{
+    std::string name = SERVICE_NAME;
+    if constexpr (std::is_same_v<ipc::IPCConfig, ipc::IPCConfig_32K>) {
+        name += "-32k";
+    } else if constexpr (std::is_same_v<ipc::IPCConfig, ipc::IPCConfig_1M>) {
+        name += "-1m";
+    } else if constexpr (!std::is_same_v<ipc::IPCConfig, ipc::IPCConfig_Default>) {
+        // a configuration of the program's own: told apart by its number
+        static constexpr char HEX[] = "0123456789abcdef";
+        name += '-';
+        for (uint64_t id = ipc::detail::configId(); id; id >>= 4) {
+            name += HEX[id & 0xfu];
+        }
+    }
+    return name;
+}
+
 LoggerProxy::LoggerProxy(const std::string &service)
-    : LoggerClient(nullptr, service.empty() ? std::string(SERVICE_NAME) : service)
+    : LoggerClient(nullptr, service.empty() ? defaultService() : service)
 {
 }
 

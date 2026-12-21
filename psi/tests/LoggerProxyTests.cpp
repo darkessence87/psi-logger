@@ -11,8 +11,15 @@ using namespace psi::test;
 // What reaches the server is checked in LogServerTests; here: how the records are packed into calls.
 
 namespace {
-/// A service nobody serves: the calls of these tests go nowhere.
+/// A service nobody serves: the calls of these tests go nowhere. (A name per configuration:
+/// the tests of the other configurations must not find its shared memory.)
+#if defined(PSI_IPC_CONFIG_1M)
+const char *const SERVICE = "LoggerProxyTests_nobody-1m";
+#elif defined(PSI_IPC_CONFIG_32K)
+const char *const SERVICE = "LoggerProxyTests_nobody-32k";
+#else
 const char *const SERVICE = "LoggerProxyTests_nobody";
+#endif
 /// What one call holds of records: its arguments without the client's number, the call's number
 /// and the 8 bytes in front of a string.
 constexpr size_t CALL_DATA = psi::ipc::limits::MAX_CALL_ARGS - 2 - 4 - 8;

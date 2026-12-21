@@ -1,5 +1,6 @@
 #include "psi/logger/LogServer.h"
 
+#include "psi/logger/LoggerProxy.h"
 #include "psi/logger/LoggerServer.h"
 #include "psi/logger/Wire.h"
 
@@ -153,7 +154,7 @@ class Collector final : public LoggerServer
 {
 public:
     Collector(const std::string &service, Output &output)
-        : LoggerServer(nullptr, service.empty() ? std::string(SERVICE_NAME) : service)
+        : LoggerServer(nullptr, service.empty() ? LoggerProxy::defaultService() : service)
         , m_output(output)
     {
         // The numbers start somewhere else every time: a record sent with a number that the

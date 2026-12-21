@@ -1,4 +1,5 @@
 #include "psi/logger/LogServer.h"
+#include "psi/logger/LoggerProxy.h"
 
 #include <atomic>
 #include <chrono>
@@ -55,7 +56,7 @@ int main(int argc, char *argv[])
         std::cerr << "psi-logger-server: " << server.error() << std::endl;
         return 1;
     }
-    std::cout << "psi-logger-server: writing to " << options.file << std::endl;
+    std::cout << "psi-logger-server: serving " << psi::logger::LoggerProxy::defaultService() << ", writing to " << options.file << std::endl;
 
     std::signal(SIGINT, onSignal);
     std::signal(SIGTERM, onSignal);
