@@ -37,7 +37,7 @@ class LoggerProxy;
  * is dropped.
  *
  * `LVL_ERROR` records are written synchronously: the caller waits until the
- * writer has printed them, so a crash report is not lost if the process dies
+ * writer has printed them and handed them to the logger server, so a crash report is not lost if the process dies
  * right after logging it.
  *
  * While the server is unavailable, messages are buffered in a bounded
@@ -80,6 +80,9 @@ public:
 
     /// @copydoc ILoggerSingleton::setLogLevel
     void setLogLevel(LogLevel level) override;
+
+    /// @copydoc ILoggerSingleton::setConsoleOutput
+    void setConsoleOutput(ConsoleOutput output) override;
 
     /// @brief The application name this logger registers under with the logger server.
     const std::string &context() const
@@ -129,6 +132,7 @@ private:
     const std::string m_ctx;
     const std::string m_processId;
     std::atomic<LogLevel> m_level = LogLevel::LVL_TRACE;
+    std::atomic<ConsoleOutput> m_console = ConsoleOutput::ALWAYS;
 
     std::unique_ptr<LoggerProxy> m_loggerProxy;
     std::atomic<uint16_t> m_clientId = 0;

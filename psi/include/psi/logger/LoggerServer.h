@@ -41,7 +41,8 @@ public:
 
     // the methods: the class derived from this one writes them
     void registerClient(std::string name, OnClientRegistered done) override = 0;
-    void log(uint16_t clientId, std::string text) override = 0;
+    void records(uint16_t clientId, uint32_t number, std::string data) override = 0;
+    void piece(uint16_t clientId, uint32_t number, uint32_t total, std::string data) override = 0;
 
     LoggerServer &server() final
     {
@@ -52,7 +53,8 @@ public:
     {
         return {
             {MethodId::registerClient, &LoggerServer::registerClient},
-            {MethodId::log, &LoggerServer::log},
+            {MethodId::records, &LoggerServer::records},
+            {MethodId::piece, &LoggerServer::piece},
         };
     }
 };

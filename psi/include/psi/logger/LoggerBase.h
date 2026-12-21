@@ -42,6 +42,16 @@ enum class LogLevel : uint8_t
     LVL_ERROR      ///< Error events that may still allow the application to continue.
 };
 
+/**
+ * @brief Whether the records are printed to stdout as well as sent to the logger server.
+ */
+enum class ConsoleOutput : uint8_t
+{
+    ALWAYS,         ///< Every record is printed (the default).
+    WITHOUT_SERVER, ///< Printed only while the program is not registered with a logger server.
+    NEVER           ///< Nothing is printed; the records only go to the logger server.
+};
+
 /// @brief Return a short human-readable string for @p lvl (e.g. `"DEBUG"`, `" WARN"`).
 const char *asString(LogLevel) noexcept;
 
@@ -104,6 +114,16 @@ public:
      * @param level The new minimum log level.
      */
     virtual void setLogLevel(LogLevel level) = 0;
+
+    /**
+     * @brief Choose whether the records are printed to stdout (they are by default).
+     *
+     * Records that are not printed still go to the logger server; while there is none the
+     * program keeps the last of them for it.
+     */
+    virtual void setConsoleOutput(ConsoleOutput /*output*/)
+    {
+    }
 };
 
 /**

@@ -31,9 +31,14 @@ public:
         INVOKE_SERVER_FN(MethodId::registerClient, name, done);
     }
 
-    void log(uint16_t clientId, std::string text) override
+    void records(uint16_t clientId, uint32_t number, std::string data) override
     {
-        INVOKE_SERVER_FN(MethodId::log, clientId, text);
+        INVOKE_SERVER_FN(MethodId::records, clientId, number, data);
+    }
+
+    void piece(uint16_t clientId, uint32_t number, uint32_t total, std::string data) override
+    {
+        INVOKE_SERVER_FN(MethodId::piece, clientId, number, total, data);
     }
 };
 

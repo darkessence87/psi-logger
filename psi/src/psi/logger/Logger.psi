@@ -1,9 +1,22 @@
 namespace psi::logger;
 
+// What a program that logs sends to the logger server.
 service Logger "LoggerService"
 {
     callback OnClientRegistered(uint16 clientId);
 
+    // A program gives its name and gets the number it sends its records with.
     method 1: void registerClient(string name, OnClientRegistered done);
-    method 2: void log(uint16 clientId, string text);
+
+    // (2 was log(clientId, text): one record or a piece of one, told apart by its length.)
+
+    // Records that fit into one call together. data: for every record the 4 bytes of its
+    // length (the lowest byte first), then its text.
+    // number: counts the calls 3 and 4 of the program, so that the server sees a call that
+    // did not reach it.
+    method 3: void records(uint16 clientId, uint32 number, string data);
+
+    // A piece of a record that does not fit into one call. The pieces of a record follow each
+    // other; total is the length of the whole record.
+    method 4: void piece(uint16 clientId, uint32 number, uint32 total, string data);
 }

@@ -1,6 +1,8 @@
 
 #include "psi/logger/LoggerProxy.h"
 
+#include "psi/logger/Wire.h"
+
 namespace psi::logger {
 
 LoggerProxy::LoggerProxy(const std::string &service)
@@ -8,35 +10,32 @@ LoggerProxy::LoggerProxy(const std::string &service)
 {
 }
 
-void LoggerProxy::log(uint16_t clientId, std::string msg)
+void LoggerProxy::add(uint16_t clientId, std::string_view record)
 {
-    constexpr size_t MAX_MSG_SZ = 479;
-
-    size_t start = 0;
-    const size_t len = msg.size();
-
-    while (start < len) {
-        const size_t chunkSize = std::min(MAX_MSG_SZ, len - start);
-
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
-        std::string_view part {msg.data() + start, chunkSize};
-#pragma clang diagnostic pop
-
-        // Добавляем \n только если это не последний кусок
-        if (start + chunkSize < len) {
-            std::string tmp;
-            tmp.reserve(chunkSize + 1);
-            tmp.append(part);
-            tmp.push_back('\n');
-            INVOKE_SERVER_FN(0x02, clientId, tmp);
-        } else {
-            // a std::string: a string_view would go over as a pointer and a length
-            INVOKE_SERVER_FN(0x02, clientId, std::string(part));
+    const size_t needed = wire::LENGTH_BYTES + record.size();
+    if (needed <= wire::RECORDS_DATA_MAX) {
+        if (m_block.size() + needed > wire::RECORDS_DATA_MAX) {
+            send(clientId);
         }
-
-        start += chunkSize;
+        wire::appendRecord(m_block, record);
+        return;
     }
+
+    // Bigger than a call: in pieces, after the records taken before it.
+    send(clientId);
+    const auto total = static_cast<uint32_t>(record.size());
+    for (size_t at = 0; at < record.size(); at += wire::PIECE_DATA_MAX) {
+        piece(clientId, m_number++, total, std::string(record.substr(at, wire::PIECE_DATA_MAX)));
+    }
+}
+
+void LoggerProxy::send(uint16_t clientId)
+{
+    if (m_block.empty()) {
+        return;
+    }
+    records(clientId, m_number++, m_block);
+    m_block.clear();
 }
 
 } // namespace psi::logger

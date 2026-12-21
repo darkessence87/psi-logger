@@ -38,7 +38,9 @@ The records are added to the file (`psi.log` in the current directory by default
 ```
 PSI_EXAMPLES,1,2026-12-21T09:32:00.592Z,TRACE,14212,0001, static,EntryPoint.cpp:22,main,test,
 ```
-The records of one program stay in the order in which it wrote them. A program that starts before the server keeps its last 1000 records and sends them when the server appears; a program that ends waits a moment for the server to take what it has sent. Run one server per machine. The same server is available to a program of its own as the class `psi::logger::LogServer` (`psi/logger/LogServer.h`).
+The records of one program stay in the order in which it wrote them. A program that starts before the server keeps its last 1000 records and sends them when the server appears; a program that ends waits a moment for the server to take what it has sent. Short records travel several in one call, a long one in pieces that the server puts together again. If records of a program did not reach the server (it logged more than the server took for too long), the file has a line of the level `LOST` in their place. Run one server per machine. The same server is available to a program of its own as the class `psi::logger::LogServer` (`psi/logger/LogServer.h`).
+
+By default a program prints its records to stdout as well. `getLoggerInstance(name).setConsoleOutput(...)` changes that: `ConsoleOutput::WITHOUT_SERVER` prints only while the program is not registered with a server, `ConsoleOutput::NEVER` prints nothing.
 
 ### IPC interface
 

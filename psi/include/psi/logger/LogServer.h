@@ -19,7 +19,8 @@ namespace psi::logger {
  *
  * The records of one program stay in the order in which it wrote them; records of different
  * programs follow each other in the order in which they reached the server. A record that the
- * program had to send in several pieces is put together again before it is written.
+ * program had to send in several pieces is put together again before it is written. Where
+ * records of a program did not reach the server, the file has a line of the level LOST.
  *
  * One server per machine: with two of them the programs would spread their records over both.
  */
@@ -41,8 +42,13 @@ public:
         /// Records written to the file (those still on their way to it included), and their bytes.
         uint64_t records = 0;
         uint64_t bytes = 0;
-        /// Records that came with a client number the server did not give out.
-        uint64_t recordsOfUnknownClients = 0;
+        /// Client numbers that the server did not give out and that calls came with.
+        uint64_t callsOfUnknownClients = 0;
+        /// Calls with records that the programs made and that did not reach the server (a program
+        /// logged more than the server took for too long). The file has a line for each such gap.
+        uint64_t lostCalls = 0;
+        /// Calls whose data was not what a program sends.
+        uint64_t damagedCalls = 0;
     };
 
     explicit LogServer(Options options);

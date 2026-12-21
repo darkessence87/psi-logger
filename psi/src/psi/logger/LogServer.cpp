@@ -1,6 +1,7 @@
 #include "psi/logger/LogServer.h"
 
 #include "psi/logger/LoggerServer.h"
+#include "psi/logger/Wire.h"
 
 #include <condition_variable>
 #include <cstdio>
@@ -14,11 +15,8 @@ namespace psi::logger {
 
 namespace {
 
-/// A piece of a record that is not its last one is this long and ends with a line break
-/// (see LoggerProxy::log()).
-constexpr size_t PIECE_SIZE = 480;
-/// A record that never ends is written as it is when it gets this long.
-constexpr size_t MAX_RECORD_BYTES = 16u * 1024u * 1024u;
+/// A record sent in pieces is written as far as it got when it gets this long.
+constexpr size_t MAX_RECORD_BYTES = 64u * 1024u * 1024u;
 /// Records waiting for the file are written at once when there are this many bytes of them.
 constexpr size_t MAX_WAITING_BYTES = 1024u * 1024u;
 constexpr size_t MAX_NAME_SIZE = 64;
@@ -99,7 +97,7 @@ public:
     }
 
     /// One line: the name, the record and a line break if the record has none.
-    void add(const std::string &name, const std::string &record)
+    void add(const std::string &name, std::string_view record)
     {
         bool isFull = false;
         {
@@ -177,7 +175,9 @@ public:
             const std::lock_guard<std::mutex> lock(m_mtx);
             id = m_nextId;
             m_nextId = static_cast<uint16_t>(m_nextId == 0xffffu ? 1u : m_nextId + 1u);
-            m_clients[id] = Client {clean, {}};
+            Client &client = m_clients[id];
+            client = Client {};
+            client.name = clean;
             ++m_registered;
         }
         if (m_listener) {
@@ -186,30 +186,35 @@ public:
         done.success(id);
     }
 
-    void log(uint16_t clientId, std::string text) override
+    void records(uint16_t clientId, uint32_t number, std::string data) override
     {
         const std::lock_guard<std::mutex> lock(m_mtx);
-        const auto found = m_clients.find(clientId);
-        if (found == m_clients.end()) {
-            ++m_unknown;
-            m_output.add("?" + std::to_string(clientId), text);
-            return;
-        }
+        Client &client = clientOf(clientId);
+        checkNumber(client, number);
+        writeUnfinished(client);
 
-        Client &client = found->second;
-        const bool isPiece = text.size() == PIECE_SIZE && text.back() == '\n';
-        if (isPiece && client.pieces.size() < MAX_RECORD_BYTES) {
-            // the line break is the sender's mark of "more follows", not a part of the record
-            client.pieces.append(text, 0, PIECE_SIZE - 1);
-            return;
+        size_t at = 0;
+        std::string_view record;
+        while (wire::nextRecord(data, at, record)) {
+            m_output.add(client.name, record);
         }
-        if (client.pieces.empty()) {
-            m_output.add(client.name, text);
-            return;
+        if (at != data.size()) {
+            ++m_damaged;
         }
-        client.pieces.append(text);
-        m_output.add(client.name, client.pieces);
-        client.pieces.clear();
+    }
+
+    void piece(uint16_t clientId, uint32_t number, uint32_t total, std::string data) override
+    {
+        const std::lock_guard<std::mutex> lock(m_mtx);
+        Client &client = clientOf(clientId);
+        checkNumber(client, number);
+
+        client.pieces.append(data);
+        const size_t whole = total < MAX_RECORD_BYTES ? total : MAX_RECORD_BYTES;
+        if (client.pieces.size() >= whole) {
+            m_output.add(client.name, client.pieces);
+            client.pieces.clear();
+        }
     }
 
     /// Records whose last piece never came are written as far as they got.
@@ -217,18 +222,17 @@ public:
     {
         const std::lock_guard<std::mutex> lock(m_mtx);
         for (auto &[id, client] : m_clients) {
-            if (!client.pieces.empty()) {
-                m_output.add(client.name, client.pieces);
-                client.pieces.clear();
-            }
+            writeUnfinished(client);
         }
     }
 
-    void count(uint64_t &clients, uint64_t &unknown) const
+    void count(LogServer::Stats &stats) const
     {
         const std::lock_guard<std::mutex> lock(m_mtx);
-        clients = m_registered;
-        unknown = m_unknown;
+        stats.clients = m_registered;
+        stats.callsOfUnknownClients = m_unknown;
+        stats.lostCalls = m_lost;
+        stats.damagedCalls = m_damaged;
     }
 
     std::function<void(uint16_t, const std::string &)> m_listener;
@@ -238,7 +242,47 @@ private:
         std::string name;
         /// The pieces of a record that came so far.
         std::string pieces;
+        /// The number the next call of the client has, once one call came.
+        uint32_t nextNumber = 0;
+        bool hasNumber = false;
     };
+
+    /// A client that the server did not give a number to is served too, under "?<number>".
+    Client &clientOf(uint16_t clientId)
+    {
+        const auto found = m_clients.find(clientId);
+        if (found != m_clients.end()) {
+            return found->second;
+        }
+        ++m_unknown;
+        Client &client = m_clients[clientId];
+        client.name = "?" + std::to_string(clientId);
+        return client;
+    }
+
+    /// The calls of a client are numbered one after another: a number that is not the next one
+    /// means calls did not come, and the file says so.
+    void checkNumber(Client &client, uint32_t number)
+    {
+        if (client.hasNumber && number != client.nextNumber) {
+            const uint32_t missing = number - client.nextNumber;
+            // a number from the past is a call that came twice or late, not billions of lost ones
+            const uint64_t lost = missing < 0x80000000u ? missing : 1u;
+            m_lost += lost;
+            writeUnfinished(client);
+            m_output.add(client.name, "0,, LOST,,,,,," + std::to_string(lost) + " call(s) with records did not reach the server,\n");
+        }
+        client.hasNumber = true;
+        client.nextNumber = number + 1u;
+    }
+
+    void writeUnfinished(Client &client)
+    {
+        if (!client.pieces.empty()) {
+            m_output.add(client.name, client.pieces);
+            client.pieces.clear();
+        }
+    }
 
     Output &m_output;
     mutable std::mutex m_mtx;
@@ -246,6 +290,8 @@ private:
     uint16_t m_nextId = 1;
     uint64_t m_registered = 0;
     uint64_t m_unknown = 0;
+    uint64_t m_lost = 0;
+    uint64_t m_damaged = 0;
 };
 
 } // namespace
@@ -326,7 +372,7 @@ LogServer::Stats LogServer::stats() const
         return m_impl->stopped;
     }
     Stats result;
-    m_impl->collector->count(result.clients, result.recordsOfUnknownClients);
+    m_impl->collector->count(result);
     m_impl->output.count(result.records, result.bytes);
     return result;
 }

@@ -190,8 +190,11 @@ void LoggerSingleton::onLoggerServiceStatusUpdate(bool isAvailable)
                 const std::lock_guard<std::mutex> lock(m_outputMtx);
                 m_clientId = clientId;
                 while (clientId && !m_msgQueue.empty()) {
-                    m_loggerProxy->log(clientId, std::move(m_msgQueue.front()));
+                    m_loggerProxy->add(clientId, m_msgQueue.front());
                     m_msgQueue.pop();
+                }
+                if (clientId) {
+                    m_loggerProxy->send(clientId);
                 }
             }
             m_registeredCv.notify_all();
@@ -212,6 +215,11 @@ bool LoggerSingleton::needLog(LogLevel lvl) const
 void LoggerSingleton::setLogLevel(LogLevel lvl)
 {
     m_level.store(lvl, std::memory_order_relaxed);
+}
+
+void LoggerSingleton::setConsoleOutput(ConsoleOutput output)
+{
+    m_console.store(output, std::memory_order_relaxed);
 }
 
 std::ostringstream &LoggerSingleton::logStream(LogLevel level, const char *fileName, const char *fnName, int line, size_t thisAddress)
@@ -427,8 +435,11 @@ void LoggerSingleton::writeBatch(Batch &batch, std::string &out)
         entry.len = out.size() - start;
     }
 
-    std::cout.write(out.data(), static_cast<std::streamsize>(out.size()));
-    std::cout.flush();
+    const ConsoleOutput console = m_console.load(std::memory_order_relaxed);
+    if (console == ConsoleOutput::ALWAYS || (console == ConsoleOutput::WITHOUT_SERVER && !m_clientId)) {
+        std::cout.write(out.data(), static_cast<std::streamsize>(out.size()));
+        std::cout.flush();
+    }
 
     sendToServer(out, batch.entries);
 }
@@ -454,13 +465,16 @@ void LoggerSingleton::sendToServer(const std::string &out, const std::vector<Ent
     }
 
     while (!m_msgQueue.empty()) {
-        m_loggerProxy->log(clientId, std::move(m_msgQueue.front()));
+        m_loggerProxy->add(clientId, m_msgQueue.front());
         m_msgQueue.pop();
     }
 
+    // short records share a call, a long one goes in pieces: LoggerProxy packs them
+    const std::string_view text = out;
     for (const auto &record : records) {
-        m_loggerProxy->log(clientId, std::string(out, record.offset, record.len));
+        m_loggerProxy->add(clientId, text.substr(record.offset, record.len));
     }
+    m_loggerProxy->send(clientId);
 }
 
 void LoggerSingleton::shutdown()

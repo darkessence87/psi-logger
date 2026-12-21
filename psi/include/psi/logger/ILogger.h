@@ -22,7 +22,8 @@ public:
     /// The numbers the methods have on the wire.
     struct MethodId {
         static constexpr uint16_t registerClient = 1;
-        static constexpr uint16_t log = 2;
+        static constexpr uint16_t records = 3;
+        static constexpr uint16_t piece = 4;
     };
 
     /// How a method gives its result later: success(values) or fail(code, text).
@@ -30,7 +31,8 @@ public:
     using OnClientRegistered = psi::ipc::IPCCallback<uint16_t>;
 
     virtual void registerClient(std::string name, OnClientRegistered done) = 0;
-    virtual void log(uint16_t clientId, std::string text) = 0;
+    virtual void records(uint16_t clientId, uint32_t number, std::string data) = 0;
+    virtual void piece(uint16_t clientId, uint32_t number, uint32_t total, std::string data) = 0;
 };
 
 } // namespace psi::logger
